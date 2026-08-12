@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+import requests
+
+from football_quant.fpl import FplClient, FplError, capture_availability
+
+
+class FakeResponse:
+    def __init__(self, payload, status_code=200):
+        self.payload = payload
+        self.status_code = status_code
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            error = requests.HTTPError("provider body")
+            error.response = self
+            raise error
+
+    def json(self):
+        return self.payload
+
+
+class FakeSession:
+    def __init__(self, response):
+        self.response = response
+
+    def get(self, url, timeout):
+        return self.response
+
+
+def payload():
+    return {
+        "teams": [{"id": 1, "name": "Arsenal"}],
+        "elements": [
+            {
+                "id": 10,
+                "team": 1,
+                "first_name": "Fit",
+                "second_name": "Player",
+                "web_name": "Fit",
+                "status": "a",
+                "news": "",
+                "news_added": None,
+                "chance_of_playing_this_round": None,
+                "chance_of_playing_next_round": None,
+            },
+            {
+                "id": 11,
+                "team": 1,
+                "first_name": "Injured",
+                "second_name": "Player",
+                "web_name": "Injured",
+                "status": "i",
+                "news": "Hamstring injury",
+                "news_added": "2026-08-09T10:00:00Z",
+                "chance_of_playing_this_round": 0,
+                "chance_of_playing_next_round": 25,
+            },
+        ],
+    }
+
+
+def test_capture_availability_separates_unavailable_players():
+    client = FplClient(session=FakeSession(FakeResponse(payload())))
+    snapshot = capture_availability(
+        client,
+        horizon="24h",
+        captured_at=datetime(2026, 8, 10, tzinfo=timezone.utc),
+    )
+    assert snapshot["player_count"] == 2
+    assert snapshot["unavailable_count"] == 1
+    assert snapshot["unavailable"][0]["team"] == "Arsenal"
+    assert snapshot["confirmed_lineup_available"] is False
+
+
+def test_fpl_error_hides_provider_body():
+    client = FplClient(session=FakeSession(FakeResponse({}, status_code=500)))
+    with pytest.raises(FplError) as captured:
+        client.bootstrap()
+    assert "provider body" not in str(captured.value)
+    assert "HTTP 500" in str(captured.value)
