@@ -91,6 +91,8 @@ def compare_market(
         raise ValueError("staking parameters must be finite and non-negative")
     if kelly_multiplier > 1:
         raise ValueError("kelly_multiplier cannot exceed 1")
+    if max_selection_fraction > 1 or max_total_fraction > 1:
+        raise ValueError("staking fractions cannot exceed 1")
 
     raw_fractions = []
     for probability, market_probability, price in zip(model, market, odds):

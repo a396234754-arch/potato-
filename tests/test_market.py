@@ -36,6 +36,17 @@ def test_minimum_edge_can_force_no_stake():
     assert all(selection.stake == 0 for selection in comparison.selections)
 
 
+def test_staking_fractions_cannot_exceed_one():
+    with pytest.raises(ValueError, match="cannot exceed 1"):
+        compare_market(
+            (0.7, 0.2, 0.1), (2.0, 4.0, 8.0), max_selection_fraction=1.5
+        )
+    with pytest.raises(ValueError, match="cannot exceed 1"):
+        compare_market(
+            (0.7, 0.2, 0.1), (2.0, 4.0, 8.0), max_total_fraction=1.5
+        )
+
+
 def test_consensus_probabilities_are_separate_from_best_prices():
     comparison = compare_market(
         (0.5, 0.3, 0.2),

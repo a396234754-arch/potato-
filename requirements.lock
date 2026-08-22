@@ -1,0 +1,8 @@
+# Verified top-level runtime/test versions for football-quant 0.2.0 on Windows Python 3.12.
+# The release manifest records the platform, source hashes and installed versions.
+pandas==2.3.3
+penaltyblog==1.11.0
+requests==2.34.2
+scipy==1.18.0
+soccerdata==1.9.1
+pytest==9.1.1

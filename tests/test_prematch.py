@@ -24,6 +24,9 @@ KICKOFF = datetime(2026, 8, 20, 19, 0, tzinfo=timezone.utc)
         ("Ipswich Town FC", "Ipswich"),
         ("Leeds United FC", "Leeds"),
         ("Manchester City FC", "Man City"),
+        # Fantasy Premier League provider spellings.
+        ("Man Utd", "Man United"),
+        ("Spurs", "Tottenham"),
     ],
 )
 def test_team_key_matches_provider_and_model_names(provider_name, model_name):
@@ -128,3 +131,25 @@ def test_context_rejects_snapshot_outside_cutoff_tolerance(tmp_path):
     )
     with pytest.raises(PrematchContextError, match="outside the horizon tolerance"):
         load_fpl_context(source, "Arsenal", "Chelsea", kickoff=KICKOFF)
+
+
+def test_fpl_context_rejects_snapshot_after_feature_cutoff(tmp_path):
+    source = save_json(
+        tmp_path,
+        "future-feature.json",
+        {
+            "provider": "fantasy-premier-league-public",
+            "horizon": "24h",
+            "captured_at_utc": "2026-08-19T19:01:00+00:00",
+            "unavailable": [],
+        },
+    )
+
+    with pytest.raises(PrematchContextError, match="after the feature cutoff"):
+        load_fpl_context(
+            source,
+            "Arsenal",
+            "Chelsea",
+            kickoff=KICKOFF,
+            as_of=datetime(2026, 8, 19, 19, 0, tzinfo=timezone.utc),
+        )

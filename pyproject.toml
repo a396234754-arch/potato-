@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "football-quant"
-version = "0.1.0"
+version = "0.2.0"
 description = "Premier League 1X2 forecasting and market analysis"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -28,5 +28,3 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
-cache_dir = ".venv/pytest-cache"
-addopts = ["--basetemp=.venv/pytest-tmp"]

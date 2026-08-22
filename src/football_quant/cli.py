@@ -34,6 +34,13 @@ def _parser() -> argparse.ArgumentParser:
     fetch.add_argument("--cache-dir", type=Path, default=Path("data/cache"))
     fetch.add_argument("--output", type=Path, default=Path("data/epl_matches.csv"))
 
+    enrich_market = subparsers.add_parser(
+        "enrich-market-history",
+        help="attach cached free historical average odds to completed matches",
+    )
+    enrich_market.add_argument("--data", type=Path, default=Path("data/epl_matches.csv"))
+    enrich_market.add_argument("--cache-dir", type=Path, default=Path("data/cache"))
+
     fetch_xg = subparsers.add_parser(
         "fetch-xg", help="download completed Premier League Understat xG"
     )
@@ -106,6 +113,34 @@ def _parser() -> argparse.ArgumentParser:
     backtest.add_argument("--xg-alpha", type=float, default=1.0)
     backtest.add_argument("--elo-data", type=Path)
     backtest.add_argument("--elo-weight", type=float, default=0.0)
+
+    calibrate_market = subparsers.add_parser(
+        "calibrate-market",
+        help="fit market blend and fatigue weights on rolling backtest output",
+    )
+    calibrate_market.add_argument(
+        "--backtest", type=Path, default=Path("reports/backtest_market.csv")
+    )
+    calibrate_market.add_argument("--validation-start", type=pd.Timestamp)
+    calibrate_market.add_argument("--min-train", type=int, default=100)
+    calibrate_market.add_argument(
+        "--config-output", type=Path, default=Path("models/market_calibration.json")
+    )
+    calibrate_market.add_argument(
+        "--report-output", type=Path, default=Path("reports/market_calibration.json")
+    )
+
+    live_calibration = subparsers.add_parser(
+        "calibration-report",
+        help="build reliability bins for settled live predictions",
+    )
+    live_calibration.add_argument(
+        "--input", type=Path, default=Path("reports/live_evaluation.csv")
+    )
+    live_calibration.add_argument(
+        "--output", type=Path, default=Path("reports/live_calibration.json")
+    )
+    live_calibration.add_argument("--bins", type=int, default=10)
 
     snapshot_plan = subparsers.add_parser(
         "snapshot-plan", help="show the T-24h and T-30m capture times"
@@ -207,7 +242,13 @@ def _parser() -> argparse.ArgumentParser:
     )
     batch_predict.add_argument("--elo-snapshot", type=Path, required=True)
     batch_predict.add_argument("--fpl-snapshot", type=Path)
+    batch_predict.add_argument(
+        "--market-calibration", type=Path, default=Path("models/market_calibration.json")
+    )
     batch_predict.add_argument("--bankroll", type=float, default=0)
+    batch_predict.add_argument("--xi", type=float, default=0.001)
+    batch_predict.add_argument("--xg-alpha", type=float, default=1.0)
+    batch_predict.add_argument("--elo-weight", type=float, default=0.1)
     batch_predict.add_argument(
         "--output-root", type=Path, default=Path("reports/predictions")
     )
@@ -221,6 +262,43 @@ def _parser() -> argparse.ArgumentParser:
     live_eval.add_argument("--data", type=Path, default=Path("data/epl_matches.csv"))
     live_eval.add_argument(
         "--output", type=Path, default=Path("reports/live_evaluation.csv")
+    )
+    live_eval.add_argument(
+        "--report-output", type=Path, default=Path("reports/live_metrics.json")
+    )
+    live_eval.add_argument("--bootstrap-samples", type=int, default=1000)
+    live_eval.add_argument("--bootstrap-seed", type=int, default=20260822)
+
+    temporal_audit = subparsers.add_parser(
+        "audit-time", help="audit saved predictions for timestamp and target leakage"
+    )
+    temporal_audit.add_argument(
+        "--predictions-root", type=Path, default=Path("reports/predictions")
+    )
+    temporal_audit.add_argument(
+        "--output", type=Path, default=Path("reports/temporal_audit.json")
+    )
+
+    operations = subparsers.add_parser(
+        "operations-status", help="check failures, stale artifacts, budgets and temporal integrity"
+    )
+    operations.add_argument("--root", type=Path, default=Path("."))
+    operations.add_argument(
+        "--output", type=Path, default=Path("reports/operations_status.json")
+    )
+
+    replay = subparsers.add_parser(
+        "replay-prediction", help="replay one prediction from immutable audit objects"
+    )
+    replay.add_argument("source", type=Path)
+    replay.add_argument("--tolerance", type=float, default=1e-12)
+
+    release = subparsers.add_parser(
+        "release-manifest", help="write source and dependency hashes for a stable candidate"
+    )
+    release.add_argument("--root", type=Path, default=Path("."))
+    release.add_argument(
+        "--output", type=Path, default=Path("reports/reproducibility_manifest.json")
     )
 
     fpl_injuries = subparsers.add_parser(
@@ -319,10 +397,10 @@ def main() -> None:
 
         source = args.snapshot or latest_odds_snapshot(args.root)
         snapshot = json.loads(source.read_text(encoding="utf-8"))
-        captures = plan_odds_captures(snapshot, days=args.days)
+        plan = plan_odds_captures(snapshot, days=args.days)
         print(
             json.dumps(
-                {"source": str(source), "captures": captures},
+                {"source": str(source), **plan},
                 ensure_ascii=False,
                 indent=2,
             )
@@ -359,8 +437,13 @@ def main() -> None:
             args.xg_data,
             args.elo_data,
             args.elo_snapshot,
+            matches_source=args.data,
             fpl_source=args.fpl_snapshot,
+            calibration_source=args.market_calibration,
             bankroll=args.bankroll,
+            xi=args.xi,
+            xg_alpha=args.xg_alpha,
+            elo_weight=args.elo_weight,
         )
         destination = save_batch_predictions(payload, args.output_root)
         print(
@@ -379,6 +462,7 @@ def main() -> None:
     if args.command == "evaluate-live":
         from .data import load_matches
         from .live_eval import evaluate_saved_predictions
+        from .metrics import live_metrics_report
 
         results, summary = evaluate_saved_predictions(
             args.predictions_root, load_matches(args.data)
@@ -386,13 +470,66 @@ def main() -> None:
         if not results.empty:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             results.to_csv(args.output, index=False)
+        report = live_metrics_report(
+            results,
+            bootstrap_samples=args.bootstrap_samples,
+            seed=args.bootstrap_seed,
+        )
+        args.report_output.parent.mkdir(parents=True, exist_ok=True)
+        report_temporary = args.report_output.with_suffix(args.report_output.suffix + ".tmp")
+        report_temporary.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        report_temporary.replace(args.report_output)
         print(
             json.dumps(
-                {**summary, "output": None if results.empty else str(args.output)},
+                {
+                    **summary,
+                    "output": None if results.empty else str(args.output),
+                    "report_output": str(args.report_output),
+                },
                 ensure_ascii=False,
                 indent=2,
             )
         )
+        return
+
+    if args.command == "audit-time":
+        from .temporal_audit import audit_prediction_tree
+
+        report = audit_prediction_tree(args.predictions_root)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        temporary = args.output.with_suffix(args.output.suffix + ".tmp")
+        temporary.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(args.output)
+        print(json.dumps({**report, "results": f"{len(report['results'])} artifact reports", "output": str(args.output)}, ensure_ascii=False, indent=2))
+        if report["failures"]:
+            raise SystemExit(1)
+        return
+
+    if args.command == "operations-status":
+        from .operations import operations_status, save_operations_status
+
+        report = operations_status(args.root)
+        save_operations_status(report, args.output)
+        print(json.dumps({**report, "output": str(args.output)}, ensure_ascii=False, indent=2))
+        if report["failures"]:
+            raise SystemExit(1)
+        return
+
+    if args.command == "replay-prediction":
+        from .replay import replay_prediction
+
+        report = replay_prediction(args.source, tolerance=args.tolerance)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        if not report.get("matched"):
+            raise SystemExit(1)
+        return
+
+    if args.command == "release-manifest":
+        from .release import reproducibility_manifest, save_manifest
+
+        report = reproducibility_manifest(args.root)
+        save_manifest(report, args.output)
+        print(json.dumps({**report, "files": f"{len(report['files'])} hashed files", "output": str(args.output)}, ensure_ascii=False, indent=2))
         return
 
     if args.command == "api-football-budget":
@@ -538,6 +675,78 @@ def main() -> None:
                 ensure_ascii=False,
             )
         )
+        return
+
+    if args.command == "enrich-market-history":
+        from .data import enrich_matches_with_market_odds, load_matches, save_matches
+
+        matches = enrich_matches_with_market_odds(load_matches(args.data), args.cache_dir)
+        save_matches(matches, args.data)
+        covered = int(
+            matches[["market_home_odds", "market_draw_odds", "market_away_odds"]]
+            .notna()
+            .all(axis=1)
+            .sum()
+        )
+        print(
+            json.dumps(
+                {"matches": len(matches), "market_odds_matches": covered, "output": str(args.data)},
+                ensure_ascii=False,
+            )
+        )
+        return
+
+    if args.command == "calibrate-market":
+        from .calibration import fit_market_calibration, save_calibration_config
+
+        backtest = pd.read_csv(args.backtest, parse_dates=["date"])
+        config, report = fit_market_calibration(
+            backtest,
+            validation_start=args.validation_start,
+            min_train=args.min_train,
+        )
+        save_calibration_config(config, args.config_output)
+        args.report_output.parent.mkdir(parents=True, exist_ok=True)
+        temporary = args.report_output.with_suffix(args.report_output.suffix + ".tmp")
+        temporary.write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        temporary.replace(args.report_output)
+        print(
+            json.dumps(
+                {
+                    "sample_size": config.sample_size,
+                    "model_weight": config.model_weight,
+                    "fatigue_weight": config.fatigue_weight,
+                    "config_output": str(args.config_output),
+                    "report_output": str(args.report_output),
+                    "validation_metrics": report["validation_metrics"],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
+
+    if args.command == "calibration-report":
+        from .calibration import reliability_report
+
+        if args.input.is_file():
+            report = reliability_report(pd.read_csv(args.input), bins=args.bins)
+            report["status"] = "ready" if int(report["matches"]) >= 200 else "collecting"
+        else:
+            report = {
+                "matches": 0,
+                "bins": args.bins,
+                "multiclass_ece": None,
+                "outcomes": {},
+                "status": "collecting",
+            }
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        temporary = args.output.with_suffix(args.output.suffix + ".tmp")
+        temporary.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(args.output)
+        print(json.dumps({**report, "output": str(args.output)}, ensure_ascii=False, indent=2))
         return
 
     if args.command == "fetch-elo":

@@ -5,7 +5,10 @@ param(
 
     [Parameter(Mandatory = $true)]
     [ValidateSet('epl')]
-    [string]$League
+    [string]$League,
+
+    [ValidateRange(0, 1000000000)]
+    [double]$Bankroll = 10000
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,12 +31,12 @@ New-Item -ItemType Directory -Path $logRoot -Force | Out-Null
 Push-Location $projectRoot
 try {
     $started = [DateTimeOffset]::Now.ToString('o')
-    $oddsOutput = & $python -m football_quant odds-snapshot `
-        --horizon $Horizon --leagues $League --regions eu 2>&1
-    $oddsExit = $LASTEXITCODE
     $availabilityOutput = & $python -m football_quant fpl-injuries `
         --horizon $Horizon 2>&1
     $availabilityExit = $LASTEXITCODE
+    $oddsOutput = & $python -m football_quant odds-snapshot `
+        --horizon $Horizon --leagues $League --regions eu 2>&1
+    $oddsExit = $LASTEXITCODE
     $predictionOutput = @()
     $predictionExit = 0
     if ($oddsExit -eq 0 -and $availabilityExit -eq 0) {
@@ -47,11 +50,12 @@ try {
         $predictionOutput = & $python -m football_quant predict-snapshot `
             --odds-snapshot $oddsResult.output `
             --elo-snapshot $eloSnapshot.FullName `
-            --fpl-snapshot $availabilityResult.output 2>&1
+            --fpl-snapshot $availabilityResult.output `
+            --bankroll $Bankroll 2>&1
         $predictionExit = $LASTEXITCODE
     }
     $record = @(
-        "[$started] horizon=$Horizon league=$League odds_exit=$oddsExit availability_exit=$availabilityExit prediction_exit=$predictionExit"
+        "[$started] horizon=$Horizon league=$League bankroll=$Bankroll odds_exit=$oddsExit availability_exit=$availabilityExit prediction_exit=$predictionExit"
         ($oddsOutput | Out-String).TrimEnd()
         ($availabilityOutput | Out-String).TrimEnd()
         ($predictionOutput | Out-String).TrimEnd()

@@ -18,6 +18,9 @@ ALIASES = {
     "leedsunited": "leeds",
     "manchestercity": "mancity",
     "manchesterunited": "manunited",
+    # Fantasy Premier League provider spellings.
+    "manutd": "manunited",
+    "spurs": "tottenham",
     "newcastleunited": "newcastle",
     "nottinghamforest": "nottmforest",
     "tottenhamhotspur": "tottenham",

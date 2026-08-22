@@ -61,6 +61,11 @@ def capture_availability(
         for team in payload.get("teams") or []
         if team.get("id") is not None
     }
+    positions = {
+        int(position["id"]): str(position.get("singular_name_short") or "")
+        for position in payload.get("element_types") or []
+        if position.get("id") is not None
+    }
     players = []
     for player in payload.get("elements") or []:
         team_id = player.get("team")
@@ -77,16 +82,27 @@ def capture_availability(
                 "news_added": player.get("news_added"),
                 "chance_this_round": player.get("chance_of_playing_this_round"),
                 "chance_next_round": player.get("chance_of_playing_next_round"),
+                "position": positions.get(player.get("element_type")),
+                "minutes": player.get("minutes"),
+                "starts": player.get("starts"),
+                "total_points": player.get("total_points"),
+                "now_cost": player.get("now_cost"),
+                "influence": player.get("influence"),
+                "ict_index": player.get("ict_index"),
+                "expected_goal_involvements": player.get(
+                    "expected_goal_involvements"
+                ),
             }
         )
+    chance_field = "chance_this_round" if horizon == "30m" else "chance_next_round"
     unavailable = [
         player
         for player in players
         if player["status"] != "a"
         or bool(player["news"])
         or (
-            player["chance_next_round"] is not None
-            and player["chance_next_round"] < 100
+            player[chance_field] is not None
+            and player[chance_field] < 100
         )
     ]
     captured = ensure_utc(captured_at or datetime.now(timezone.utc))
@@ -112,6 +128,8 @@ def save_availability(snapshot: dict[str, Any], root: Path) -> Path:
     timestamp = ensure_utc(captured).strftime("%Y%m%dT%H%M%SZ")
     destination = root / str(snapshot["horizon"]) / f"{timestamp}.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        raise FileExistsError(f"availability snapshot already exists: {destination}")
     temporary = destination.with_suffix(".json.tmp")
     temporary.write_text(
         json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8"

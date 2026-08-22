@@ -105,3 +105,17 @@ def test_hybrid_prediction_applies_leakage_safe_elo_tilt():
     assert prediction.elo_difference == 200
     assert prediction.home > 0.5
     assert prediction.away < 0.25
+
+
+def test_hybrid_prediction_rejects_excessive_elo_weight():
+    import pytest
+
+    with pytest.raises(ValueError, match="between 0 and 5"):
+        predict_hybrid_1x2(
+            FakeModel(),
+            None,
+            "Home",
+            "Away",
+            as_of=pd.Timestamp("2025-12-01"),
+            elo_weight=6,
+        )

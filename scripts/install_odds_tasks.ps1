@@ -1,7 +1,8 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [int]$Days = 30,
-    [switch]$InstallWeeklyRefresh
+    [switch]$InstallWeeklyRefresh,
+    [switch]$InstallMaintenanceTasks
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,7 +14,8 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $projectRoot '.venv\Scripts\python.exe'
 $captureScript = Join-Path $PSScriptRoot 'capture_odds.ps1'
 $refreshScript = Join-Path $PSScriptRoot 'refresh_odds_schedule.ps1'
-foreach ($required in @($python, $captureScript, $refreshScript)) {
+$dailyScript = Join-Path $PSScriptRoot 'refresh_fixture_tasks_daily.ps1'
+foreach ($required in @($python, $captureScript, $refreshScript, $dailyScript)) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
         throw "Required file was not found: $required"
     }
@@ -54,7 +56,8 @@ if ($WhatIfPreference) {
     }
     $preview | Sort-Object LocalTime, TaskName | Format-Table -AutoSize
     Write-Output "capture-task-count=$($preview.Count)"
-    if ($InstallWeeklyRefresh) {
+    if ($InstallWeeklyRefresh -or $InstallMaintenanceTasks) {
+        Write-Output 'daily-planner=06:00 China Standard Time (preview only)'
         Write-Output 'weekly-refresh=Monday 09:00 China Standard Time (preview only)'
     }
     return
@@ -63,9 +66,16 @@ if ($WhatIfPreference) {
 $principal = New-ScheduledTaskPrincipal `
     -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) `
     -LogonType Interactive -RunLevel Limited
-$settings = New-ScheduledTaskSettingsSet `
-    -ExecutionTimeLimit (New-TimeSpan -Minutes 10) `
-    -MultipleInstances IgnoreNew -StartWhenAvailable -WakeToRun
+$captureSettings = New-ScheduledTaskSettingsSet `
+    -ExecutionTimeLimit (New-TimeSpan -Minutes 15) `
+    -MultipleInstances IgnoreNew -StartWhenAvailable -WakeToRun `
+    -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5) `
+    -RunOnlyIfNetworkAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+$maintenanceSettings = New-ScheduledTaskSettingsSet `
+    -ExecutionTimeLimit (New-TimeSpan -Hours 2) `
+    -MultipleInstances IgnoreNew -StartWhenAvailable -WakeToRun `
+    -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 10) `
+    -RunOnlyIfNetworkAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 
 $installed = @()
 foreach ($group in $groups) {
@@ -87,7 +97,7 @@ foreach ($group in $groups) {
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments
     $trigger = New-ScheduledTaskTrigger -Once -At $captureLocal
     $task = New-ScheduledTask `
-        -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
+        -Action $action -Trigger $trigger -Principal $principal -Settings $captureSettings `
         -Description "FootballQuant $($sample.league) $($sample.horizon) odds capture"
     if ($PSCmdlet.ShouldProcess($taskName, "Register capture at $captureLocal")) {
         Register-ScheduledTask -TaskName $taskName -InputObject $task -Force | Out-Null
@@ -102,7 +112,21 @@ foreach ($group in $groups) {
     }
 }
 
-if ($InstallWeeklyRefresh) {
+if ($InstallWeeklyRefresh -or $InstallMaintenanceTasks) {
+    $dailyName = 'FootballQuant-Odds-DailyPlanner'
+    $dailyArguments = @(
+        '-NoProfile'
+        '-ExecutionPolicy Bypass'
+        "-File `"$dailyScript`""
+    ) -join ' '
+    $dailyAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $dailyArguments
+    $dailyTrigger = New-ScheduledTaskTrigger -Daily -At '06:00'
+    $dailyTask = New-ScheduledTask `
+        -Action $dailyAction -Trigger $dailyTrigger -Principal $principal `
+        -Settings $maintenanceSettings -Description 'Refresh EPL fixture capture tasks daily'
+    if ($PSCmdlet.ShouldProcess($dailyName, 'Register daily fixture planner at 06:00')) {
+        Register-ScheduledTask -TaskName $dailyName -InputObject $dailyTask -Force | Out-Null
+    }
     $weeklyName = 'FootballQuant-Odds-WeeklyRefresh'
     $weeklyArguments = @(
         '-NoProfile'
@@ -114,7 +138,7 @@ if ($InstallWeeklyRefresh) {
     $weeklyTrigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday -At '09:00'
     $weeklyTask = New-ScheduledTask `
         -Action $weeklyAction -Trigger $weeklyTrigger -Principal $principal `
-        -Settings $settings -Description 'Refresh FootballQuant odds events and cutoff tasks'
+        -Settings $maintenanceSettings -Description 'Refresh EPL data, backtest and calibration weekly'
     if ($PSCmdlet.ShouldProcess($weeklyName, 'Register weekly refresh Monday 09:00')) {
         Register-ScheduledTask -TaskName $weeklyName -InputObject $weeklyTask -Force | Out-Null
     }
@@ -122,6 +146,7 @@ if ($InstallWeeklyRefresh) {
 
 $installed | Sort-Object LocalTime, TaskName | Format-Table -AutoSize
 Write-Output "capture-task-count=$($installed.Count)"
-if ($InstallWeeklyRefresh) {
+if ($InstallWeeklyRefresh -or $InstallMaintenanceTasks) {
+    Write-Output 'daily-planner=06:00 China Standard Time'
     Write-Output 'weekly-refresh=Monday 09:00 China Standard Time'
 }

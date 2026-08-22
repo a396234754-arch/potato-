@@ -15,6 +15,33 @@ class PrematchContextError(ValueError):
     pass
 
 
+def _number(value: Any, default: float = 0.0) -> float:
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return default
+    return result if result >= 0 else default
+
+
+def _availability_probability(player: dict[str, Any], horizon: str) -> float:
+    chance_field = "chance_this_round" if horizon == "30m" else "chance_next_round"
+    chance = player.get(chance_field)
+    if chance is not None:
+        return min(1.0, max(0.0, _number(chance) / 100.0))
+    status = str(player.get("status") or "").lower()
+    return {"a": 1.0, "d": 0.75, "i": 0.0, "s": 0.0, "u": 0.0}.get(status, 0.5)
+
+
+def _player_strength(player: dict[str, Any]) -> float:
+    """Conservative free FPL strength proxy; normalized within each squad."""
+    minutes = _number(player.get("minutes"))
+    starts = _number(player.get("starts"))
+    points = _number(player.get("total_points"))
+    cost = _number(player.get("now_cost")) / 10.0
+    influence = _number(player.get("influence"))
+    return max(0.1, minutes / 900.0 + starts / 10.0 + points / 25.0 + cost / 20.0 + influence / 250.0)
+
+
 def _load_object(source: Path) -> dict[str, Any]:
     try:
         payload = json.loads(source.read_text(encoding="utf-8"))
@@ -35,10 +62,14 @@ def _utc(value: str | datetime, *, field: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def _validate_capture(payload: dict[str, Any], kickoff: datetime) -> float:
+def _validate_capture(
+    payload: dict[str, Any], kickoff: datetime, *, as_of: datetime | None = None
+) -> float:
     captured = _utc(payload.get("captured_at_utc", ""), field="captured_at_utc")
     if captured > kickoff:
         raise PrematchContextError("pre-match snapshot was captured after kickoff")
+    if as_of is not None and captured > _utc(as_of, field="as_of"):
+        raise PrematchContextError("pre-match snapshot was captured after the feature cutoff")
     horizon = str(payload.get("horizon") or "")
     try:
         scheduled = kickoff - PREDICTION_HORIZONS[horizon]
@@ -62,17 +93,26 @@ def _player_summary(player: dict[str, Any]) -> dict[str, Any]:
         "status": player.get("status"),
         "news": player.get("news") or player.get("reason") or "",
         "chance_next_round": player.get("chance_next_round"),
+        "position": player.get("position"),
+        "minutes": player.get("minutes"),
+        "starts": player.get("starts"),
+        "total_points": player.get("total_points"),
     }
 
 
 def load_fpl_context(
-    source: Path, home_team: str, away_team: str, *, kickoff: datetime
+    source: Path,
+    home_team: str,
+    away_team: str,
+    *,
+    kickoff: datetime,
+    as_of: datetime | None = None,
 ) -> dict[str, Any]:
     payload = _load_object(source)
     if payload.get("provider") != "fantasy-premier-league-public":
         raise PrematchContextError("snapshot is not an FPL availability snapshot")
     kickoff_utc = _utc(kickoff, field="kickoff")
-    timing_error = _validate_capture(payload, kickoff_utc)
+    timing_error = _validate_capture(payload, kickoff_utc, as_of=as_of)
     result: dict[str, Any] = {
         "source": str(source),
         "provider": payload["provider"],
@@ -81,14 +121,35 @@ def load_fpl_context(
         "timing_error_seconds": timing_error,
         "confirmed_lineup_available": False,
     }
+    all_players = [row for row in payload.get("players") or [] if isinstance(row, dict)]
     unavailable = payload.get("unavailable") or []
     for label, team in (("home", home_team), ("away", away_team)):
-        players = [
-            _player_summary(row)
-            for row in unavailable
-            if isinstance(row, dict) and team_key(row.get("team", "")) == team_key(team)
-        ]
-        result[label] = {"team": team, "unavailable_count": len(players), "players": players}
+        squad = [row for row in all_players if team_key(row.get("team", "")) == team_key(team)]
+        squad_strength = sum(_player_strength(row) for row in squad)
+        players = []
+        unavailable_impact = 0.0
+        for row in unavailable:
+            if not isinstance(row, dict) or team_key(row.get("team", "")) != team_key(team):
+                continue
+            strength_share = 0.0 if squad_strength <= 0 else _player_strength(row) / squad_strength
+            availability = _availability_probability(row, str(payload.get("horizon") or ""))
+            impact = strength_share * (1.0 - availability)
+            summary = _player_summary(row)
+            summary.update(
+                {
+                    "availability_probability": availability,
+                    "squad_strength_share": strength_share,
+                    "unavailable_impact": impact,
+                }
+            )
+            players.append(summary)
+            unavailable_impact += impact
+        result[label] = {
+            "team": team,
+            "unavailable_count": len(players),
+            "unavailable_impact": min(1.0, unavailable_impact),
+            "players": players,
+        }
     return result
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,14 @@ def evaluate_saved_predictions(
             error = abs(float(metadata.get("timing_error_seconds") or 0))
             existing = candidates.get(key)
             if existing is None or error < existing["_timing_abs"]:
-                candidates[key] = {**row, "_horizon": horizon, "_source": str(source), "_timing_abs": error}
+                candidates[key] = {
+                    **row,
+                    "_horizon": horizon,
+                    "_source": str(source),
+                    "_timing_abs": error,
+                    "_generated_at_utc": payload.get("generated_at_utc"),
+                    "_captured_at_utc": payload.get("odds_captured_at_utc"),
+                }
 
     results = matches.copy()
     results["_date"] = pd.to_datetime(results["date"], errors="coerce").dt.date
@@ -42,7 +50,9 @@ def evaluate_saved_predictions(
         metadata = row["market_snapshot"]
         try:
             kickoff_date = pd.Timestamp(metadata["commence_time"]).date()
-            probabilities = tuple(float(row[label]) for label in ("home", "draw", "away"))
+            layers = row.get("probability_layers") or {}
+            decision = layers.get("blended") or row
+            probabilities = tuple(float(decision[label]) for label in ("home", "draw", "away"))
         except (KeyError, TypeError, ValueError):
             continue
         home = team_key(metadata.get("provider_home_team") or row.get("home_team", ""))
@@ -58,11 +68,27 @@ def evaluate_saved_predictions(
         actual = actual_label(int(fixture["goals_home"]), int(fixture["goals_away"]))
         stake = 0.0
         profit = 0.0
+        clv_weighted = 0.0
+        clv_stake = 0.0
+        closing_columns = {
+            "home": "closing_home_odds",
+            "draw": "closing_draw_odds",
+            "away": "closing_away_odds",
+        }
         for selection in (row.get("market") or {}).get("selections") or []:
             amount = float(selection.get("stake") or 0)
             price = float(selection.get("decimal_odds") or 0)
             stake += amount
             profit += amount * (price - 1) if selection.get("outcome") == actual else -amount
+            closing = pd.to_numeric(fixture.get(closing_columns.get(str(selection.get("outcome")), "")), errors="coerce")
+            if amount > 0 and pd.notna(closing) and float(closing) > 1 and price > 1:
+                clv_weighted += amount * math.log(price / float(closing))
+                clv_stake += amount
+        market_layer = layers.get("market_consensus") or {}
+        try:
+            market_probabilities = tuple(float(market_layer[label]) for label in ("home", "draw", "away"))
+        except (KeyError, TypeError, ValueError):
+            market_probabilities = None
         settled.append(
             {
                 "date": fixture["date"],
@@ -79,6 +105,22 @@ def evaluate_saved_predictions(
                 "stake": stake,
                 "profit": profit,
                 "source": row["_source"],
+                "event_id": metadata.get("event_id"),
+                "kickoff_utc": metadata.get("commence_time"),
+                "captured_at_utc": metadata.get("captured_at_utc") or row.get("_captured_at_utc"),
+                "generated_at_utc": row.get("_generated_at_utc"),
+                "timing_error_seconds": metadata.get("timing_error_seconds"),
+                "team_p_home": float((layers.get("team_model") or row)["home"]),
+                "team_p_draw": float((layers.get("team_model") or row)["draw"]),
+                "team_p_away": float((layers.get("team_model") or row)["away"]),
+                "market_p_home": market_layer.get("home"),
+                "market_p_draw": market_layer.get("draw"),
+                "market_p_away": market_layer.get("away"),
+                "market_log_loss": None if market_probabilities is None else log_loss(actual, market_probabilities),
+                "market_brier": None if market_probabilities is None else brier_score(actual, market_probabilities),
+                "clv": None if clv_stake == 0 else clv_weighted / clv_stake,
+                "calibration_source": (layers.get("calibration") or {}).get("source"),
+                "decision_id": row.get("decision_id"),
             }
         )
     frame = pd.DataFrame(settled)

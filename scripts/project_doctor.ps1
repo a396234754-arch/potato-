@@ -8,10 +8,18 @@ Push-Location $projectRoot
 try {
     & $python -m pip check
     if ($LASTEXITCODE -ne 0) { throw 'Dependency check failed.' }
-    & $python -m pytest -q
+    $testTemp = Join-Path ([System.IO.Path]::GetTempPath()) `
+        ("football-quant-doctor-" + [Guid]::NewGuid().ToString('N'))
+    & $python -m pytest -p no:cacheprovider --basetemp $testTemp -q
     if ($LASTEXITCODE -ne 0) { throw 'Test suite failed.' }
     & $python -m football_quant doctor
     if ($LASTEXITCODE -ne 0) { throw 'Project readiness check failed.' }
+    & $python -m football_quant audit-time
+    if ($LASTEXITCODE -ne 0) { throw 'Temporal integrity audit failed.' }
+    & $python -m football_quant operations-status
+    if ($LASTEXITCODE -ne 0) { throw 'Operations status failed.' }
+    & $python -m football_quant release-manifest
+    if ($LASTEXITCODE -ne 0) { throw 'Reproducibility manifest failed.' }
     $tasks = @(Get-ScheduledTask -TaskName 'FootballQuant-*' -ErrorAction SilentlyContinue)
     Write-Output "scheduled-task-count=$($tasks.Count)"
     if ($tasks.Count -eq 0) {

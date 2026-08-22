@@ -16,6 +16,8 @@ import penaltyblog as pb
 from .probabilities import actual_label, brier_score, fair_odds, log_loss, normalize_1x2
 from .elo import EloHistoryError, elo_pair
 from .xg import XgHistoryError, expected_goals_from_xg
+from .context import fixture_schedule_context
+from .market import devig_1x2
 
 
 @dataclass(frozen=True)
@@ -109,8 +111,8 @@ def predict_hybrid_1x2(
     """Blend Dixon-Coles with leakage-safe xG and optional ClubElo."""
     if not 0 <= xg_alpha <= 1:
         raise ValueError("xg_alpha must be between 0 and 1")
-    if elo_weight < 0:
-        raise ValueError("elo_weight must be non-negative")
+    if not 0 <= elo_weight <= 5:
+        raise ValueError("elo_weight must be between 0 and 5")
     dc_grid = model.predict(home_team, away_team)
     dc_home = float(dc_grid.home_goal_expectation)
     dc_away = float(dc_grid.away_goal_expectation)
@@ -226,8 +228,13 @@ def rolling_backtest(
         )
         probabilities = (prediction.home, prediction.draw, prediction.away)
         actual = actual_label(fixture.goals_home, fixture.goals_away)
-        rows.append(
-            {
+        schedule = fixture_schedule_context(
+            ordered,
+            fixture.home_team,
+            fixture.away_team,
+            as_of=fixture.date,
+        )
+        row = {
                 "date": fixture.date,
                 "home_team": fixture.home_team,
                 "away_team": fixture.away_team,
@@ -245,8 +252,34 @@ def rolling_backtest(
                 "predicted": ("home", "draw", "away")[probabilities.index(max(probabilities))],
                 "log_loss": log_loss(actual, probabilities),
                 "brier": brier_score(actual, probabilities),
+                "home_fatigue_advantage": schedule["home_fatigue_advantage"],
+                "home_rest_days": schedule["home"]["rest_days"],
+                "away_rest_days": schedule["away"]["rest_days"],
+                "home_matches_last_14d": schedule["home"]["matches_last_14d"],
+                "away_matches_last_14d": schedule["away"]["matches_last_14d"],
             }
+        market_odds = tuple(
+            getattr(fixture, column, None)
+            for column in ("market_home_odds", "market_draw_odds", "market_away_odds")
         )
+        try:
+            market_probabilities = devig_1x2(market_odds)
+        except (TypeError, ValueError):
+            pass
+        else:
+            row.update(
+                {
+                    "market_home_odds": market_odds[0],
+                    "market_draw_odds": market_odds[1],
+                    "market_away_odds": market_odds[2],
+                    "market_p_home": market_probabilities[0],
+                    "market_p_draw": market_probabilities[1],
+                    "market_p_away": market_probabilities[2],
+                    "market_log_loss": log_loss(actual, market_probabilities),
+                    "market_brier": brier_score(actual, market_probabilities),
+                }
+            )
+        rows.append(row)
 
     results = pd.DataFrame(rows)
     if results.empty:

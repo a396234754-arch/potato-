@@ -26,6 +26,17 @@ def project_health(root: Path = Path(".")) -> dict[str, Any]:
             f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         )
     )
+    required_p0_assets = {
+        "dependency_lock": root / "requirements.lock",
+        "recovery_manual": root / "docs/RECOVERY.md",
+        "release_manual": root / "docs/RELEASE.md",
+        "backup_script": root / "scripts/backup_state.ps1",
+        "restore_script": root / "scripts/restore_state.ps1",
+    }
+    for name, source in required_p0_assets.items():
+        checks.append(
+            _result(name, "pass" if source.is_file() else "fail", str(source))
+        )
     datasets = {
         "matches": root / "data/epl_matches.csv",
         "xg": root / "data/epl_xg.csv",
@@ -52,6 +63,37 @@ def project_health(root: Path = Path(".")) -> dict[str, Any]:
             elo_snapshots[-1].name if elo_snapshots else "no dated snapshot",
         )
     )
+    if "matches" in frames:
+        matches = frames["matches"]
+        market_columns = ["market_home_odds", "market_draw_odds", "market_away_odds"]
+        covered = (
+            int(matches[market_columns].notna().all(axis=1).sum())
+            if set(market_columns).issubset(matches.columns)
+            else 0
+        )
+        checks.append(
+            _result(
+                "historical_market",
+                "pass" if covered >= 500 else "warn",
+                f"odds_matches={covered}",
+            )
+        )
+
+    calibration_source = root / "models/market_calibration.json"
+    if calibration_source.is_file():
+        try:
+            calibration = json.loads(calibration_source.read_text(encoding="utf-8"))
+            detail = (
+                f"sample={int(calibration.get('sample_size', 0))}, "
+                f"model_weight={float(calibration['model_weight']):.2f}, "
+                f"fatigue_weight={float(calibration.get('fatigue_weight', 0)):.2f}"
+            )
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+            checks.append(_result("market_calibration", "fail", "invalid calibration config"))
+        else:
+            checks.append(_result("market_calibration", "pass", detail))
+    else:
+        checks.append(_result("market_calibration", "warn", "using conservative prior"))
     fixture_source = root / "data/football_data_org/fixtures.json"
     fixture_teams: set[str] = set()
     if fixture_source.is_file():

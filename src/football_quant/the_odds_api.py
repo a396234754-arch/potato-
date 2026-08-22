@@ -6,7 +6,7 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from statistics import mean
+from statistics import median
 from typing import Any, Iterable
 
 import requests
@@ -142,8 +142,9 @@ def summarize_1x2_event(event: dict[str, Any]) -> dict[str, Any] | None:
             )
     if not books:
         return None
+    # Median consensus: a single outlier bookmaker cannot skew the blend.
     consensus = tuple(
-        mean(book["fair_probabilities"][label] for book in books)
+        median(book["fair_probabilities"][label] for book in books)
         for label in ("home", "draw", "away")
     )
     best = tuple(
@@ -229,6 +230,8 @@ def save_odds_snapshot(snapshot: dict[str, Any], root: Path) -> Path:
     timestamp = ensure_utc(captured).strftime("%Y%m%dT%H%M%SZ")
     destination = root / str(snapshot["horizon"]) / f"{timestamp}.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        raise FileExistsError(f"odds snapshot already exists: {destination}")
     temporary = destination.with_suffix(".json.tmp")
     temporary.write_text(
         json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -291,10 +294,17 @@ def plan_odds_captures(
     *,
     now: datetime | None = None,
     days: int = 30,
-) -> list[dict[str, Any]]:
-    """Build a no-network list of future T-24h/T-30m capture commands."""
+    credits_per_capture: int = 1,
+) -> dict[str, Any]:
+    """Build a no-network list of future T-24h/T-30m capture commands.
+
+    The plan is capped by the remaining credit quota recorded in the
+    snapshot so scheduled captures cannot silently exhaust the free plan.
+    """
     if days < 1:
         raise ValueError("days must be at least 1")
+    if credits_per_capture < 1:
+        raise ValueError("credits_per_capture must be positive")
     current = ensure_utc(now or datetime.now(timezone.utc))
     end = current + timedelta(days=days)
     planned: list[dict[str, Any]] = []
@@ -324,6 +334,7 @@ def plan_odds_captures(
                         "kickoff_utc": kickoff.isoformat(),
                         "horizon": horizon,
                         "capture_at_utc": capture_at.isoformat(),
+                        "estimated_credits": credits_per_capture,
                         "command": (
                             ".venv\\Scripts\\python.exe -m football_quant "
                             f"odds-snapshot --horizon {horizon} --leagues {league} "
@@ -331,4 +342,18 @@ def plan_odds_captures(
                         ),
                     }
                 )
-    return sorted(planned, key=lambda item: (item["capture_at_utc"], item["event_id"]))
+    planned = sorted(planned, key=lambda item: (item["capture_at_utc"], item["event_id"]))
+    remaining = (snapshot.get("quota") or {}).get("remaining")
+    truncated = False
+    if isinstance(remaining, int) and remaining >= 0:
+        limit = remaining // credits_per_capture
+        if len(planned) > limit:
+            planned = planned[:limit]
+            truncated = True
+    return {
+        "captures": planned,
+        "credit_estimate": len(planned) * credits_per_capture,
+        "quota_remaining": remaining,
+        "credits_per_capture": credits_per_capture,
+        "quota_truncated": truncated,
+    }

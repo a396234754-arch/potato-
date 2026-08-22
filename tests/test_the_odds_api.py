@@ -13,6 +13,7 @@ from football_quant.the_odds_api import (
     capture_odds_snapshot,
     load_market_summary,
     plan_odds_captures,
+    save_odds_snapshot,
     summarize_1x2_event,
 )
 
@@ -94,6 +95,34 @@ def test_summarize_event_calculates_consensus_and_best_prices():
     }
 
 
+def test_consensus_is_median_and_ignores_outlier_bookmaker():
+    from football_quant.market import devig_1x2
+
+    payload = event()
+    payload["bookmakers"].append(
+        {
+            "key": "outlier",
+            "title": "Outlier",
+            "markets": [
+                {
+                    "key": "h2h",
+                    "outcomes": [
+                        {"name": "Arsenal", "price": 1.01},
+                        {"name": "Draw", "price": 101.0},
+                        {"name": "Chelsea", "price": 101.0},
+                    ],
+                }
+            ],
+        }
+    )
+    summary = summarize_1x2_event(payload)
+    assert summary["bookmaker_count"] == 3
+    # With three books the median per outcome equals the middle book's
+    # de-vigged value, so the extreme outlier contributes nothing.
+    expected = dict(zip(("home", "draw", "away"), devig_1x2((2.0, 3.5, 4.0))))
+    assert summary["consensus_probabilities"] == pytest.approx(expected)
+
+
 def test_capture_snapshot_records_quota_and_horizon():
     headers = {
         "x-requests-remaining": "499",
@@ -150,15 +179,46 @@ def test_plan_odds_captures_builds_both_cutoffs_without_network():
     snapshot = {
         "leagues": {"epl": {"summaries": [summarize_1x2_event(event())]}}
     }
-    captures = plan_odds_captures(
+    plan = plan_odds_captures(
         snapshot,
         now=datetime(2026, 8, 18, 0, tzinfo=timezone.utc),
         days=7,
     )
+    captures = plan["captures"]
     assert [capture["horizon"] for capture in captures] == ["24h", "30m"]
     assert captures[0]["capture_at_utc"] == "2026-08-19T19:00:00+00:00"
     assert captures[1]["capture_at_utc"] == "2026-08-20T18:30:00+00:00"
     assert "--leagues epl" in captures[0]["command"]
+    assert plan["quota_remaining"] is None
+    assert plan["quota_truncated"] is False
+    assert plan["credit_estimate"] == 2
+
+
+def test_plan_caps_captures_to_remaining_quota():
+    snapshot = {
+        "leagues": {"epl": {"summaries": [summarize_1x2_event(event())]}},
+        "quota": {"remaining": 1},
+    }
+    plan = plan_odds_captures(
+        snapshot,
+        now=datetime(2026, 8, 18, 0, tzinfo=timezone.utc),
+        days=7,
+    )
+    assert plan["quota_truncated"] is True
+    assert plan["credit_estimate"] == 1
+    assert [capture["horizon"] for capture in plan["captures"]] == ["24h"]
+
+
+def test_save_odds_snapshot_refuses_overwrite(tmp_path):
+    snapshot = {
+        "captured_at_utc": "2026-08-19T19:00:00+00:00",
+        "horizon": "24h",
+        "leagues": {},
+    }
+    destination = save_odds_snapshot(snapshot, tmp_path)
+    assert destination.is_file()
+    with pytest.raises(FileExistsError):
+        save_odds_snapshot(snapshot, tmp_path)
 
 
 def test_load_market_summary_matches_alias_and_requires_eligible(tmp_path):

@@ -41,9 +41,12 @@ if ($ConfigureKeys) {
 
 Push-Location $projectRoot
 try {
-    & $python -m pip install -e . --no-deps --no-build-isolation
+    & $python -m pip install -e . --no-deps --no-build-isolation `
+        --no-index --disable-pip-version-check
     if ($LASTEXITCODE -ne 0) { throw 'Editable installation failed.' }
-    & $python -m pytest -q
+    $testTemp = Join-Path ([System.IO.Path]::GetTempPath()) `
+        ("football-quant-setup-" + [Guid]::NewGuid().ToString('N'))
+    & $python -m pytest -p no:cacheprovider --basetemp $testTemp -q
     if ($LASTEXITCODE -ne 0) { throw 'Test suite failed.' }
 
     if ($RefreshData) {
@@ -69,7 +72,7 @@ try {
         }
         & powershell.exe -NoProfile -ExecutionPolicy Bypass `
             -File (Join-Path $PSScriptRoot 'install_odds_tasks.ps1') `
-            -Days 30 -InstallWeeklyRefresh
+            -Days 30 -InstallMaintenanceTasks
         if ($LASTEXITCODE -ne 0) { throw 'Scheduled-task installation failed.' }
     }
 
