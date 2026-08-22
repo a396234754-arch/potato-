@@ -37,6 +37,8 @@ def test_temporal_audit_marks_missing_legacy_timestamps():
     report = audit_prediction_payload({"predictions": []})
     assert report["failures"] == 1
     assert report["warnings"] == 1
+    assert report["controlled_warnings"] == 1
+    assert report["actionable_warnings"] == 0
 
 
 def test_temporal_audit_rejects_feature_after_declared_cutoff():
@@ -68,6 +70,8 @@ def test_temporal_audit_warns_for_late_zero_weight_fpl_context():
 
     assert report["ready"] is True
     assert report["failures"] == 0
+    assert report["controlled_warnings"] == 1
+    assert report["actionable_warnings"] == 0
     assert any(
         row["name"] == "feature_fpl_captured_at_utc"
         and row["status"] == "warn"

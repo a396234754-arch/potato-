@@ -47,6 +47,57 @@ def test_prediction_latency_rejects_slow_artifact(tmp_path):
     assert "invalid=1" in check["detail"]
 
 
+def test_prediction_latency_accepts_missing_legacy_fields(tmp_path):
+    predictions = tmp_path / "reports" / "predictions" / "24h"
+    predictions.mkdir(parents=True)
+    (predictions / "legacy.json").write_text(
+        '{"generated_at_utc":"2026-08-20T18:20:00Z"}',
+        encoding="utf-8",
+    )
+
+    check = operations._prediction_latency(tmp_path, "24h")
+
+    assert check["status"] == "pass"
+    assert "legacy_missing=1" in check["detail"]
+
+
+def test_prediction_latency_rejects_missing_current_fields(tmp_path):
+    predictions = tmp_path / "reports" / "predictions" / "24h"
+    predictions.mkdir(parents=True)
+    (predictions / "current.json").write_text(
+        '{"generated_at_utc":"2026-08-20T18:20:00Z","audit_manifest":{}}',
+        encoding="utf-8",
+    )
+
+    check = operations._prediction_latency(tmp_path, "24h")
+
+    assert check["status"] == "fail"
+    assert "invalid_missing=1" in check["detail"]
+
+
+def test_operations_surfaces_project_health_warnings(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        operations,
+        "project_health",
+        lambda root: {
+            "failures": 0,
+            "warnings": 2,
+            "checks": [
+                {"name": "xg_freshness", "status": "warn"},
+                {"name": "elo_snapshot_freshness", "status": "warn"},
+            ],
+        },
+    )
+
+    report = operations.operations_status(
+        tmp_path, now=datetime(2026, 8, 22, tzinfo=timezone.utc)
+    )
+
+    health = next(row for row in report["checks"] if row["name"] == "project_health")
+    assert health["status"] == "warn"
+    assert "xg_freshness" in health["detail"]
+
+
 def test_settlement_backlog_detects_unmatched_finished_prediction(tmp_path):
     data = tmp_path / "data"
     data.mkdir()

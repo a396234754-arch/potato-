@@ -22,8 +22,24 @@ def _time(value: Any) -> pd.Timestamp | None:
     return result.tz_convert("UTC")
 
 
-def _check(checks: list[dict[str, Any]], name: str, status: str, detail: str, event_id: str | None = None) -> None:
-    checks.append({"name": name, "status": status, "detail": detail, "event_id": event_id})
+def _check(
+    checks: list[dict[str, Any]],
+    name: str,
+    status: str,
+    detail: str,
+    event_id: str | None = None,
+    *,
+    controlled: bool = False,
+) -> None:
+    checks.append(
+        {
+            "name": name,
+            "status": status,
+            "detail": detail,
+            "event_id": event_id,
+            "controlled": controlled,
+        }
+    )
 
 
 def audit_prediction_payload(payload: dict[str, Any], *, source: Path | None = None) -> dict[str, Any]:
@@ -34,7 +50,13 @@ def audit_prediction_payload(payload: dict[str, Any], *, source: Path | None = N
     manifest = payload.get("audit_manifest") or {}
     feature_as_of = _time(manifest.get("feature_as_of_utc"))
     if feature_as_of is None:
-        _check(checks, "feature_as_of", "warn", "legacy artifact has no feature_as_of_utc")
+        _check(
+            checks,
+            "feature_as_of",
+            "warn",
+            "legacy artifact has no feature_as_of_utc",
+            controlled=True,
+        )
     for name, record in (manifest.get("sources") or {}).items():
         if not isinstance(record, dict):
             _check(checks, f"source_{name}", "fail", "invalid source record")
@@ -55,7 +77,14 @@ def audit_prediction_payload(payload: dict[str, Any], *, source: Path | None = N
             _check(checks, "kickoff", "fail", "missing or invalid kickoff", event_id)
             continue
         if captured is None:
-            _check(checks, "odds_capture", "warn", "legacy artifact has no odds capture timestamp", event_id)
+            _check(
+                checks,
+                "odds_capture",
+                "warn",
+                "legacy artifact has no odds capture timestamp",
+                event_id,
+                controlled=True,
+            )
         elif captured >= kickoff:
             _check(checks, "odds_capture", "fail", "odds were captured at or after kickoff", event_id)
         if generated is not None and generated >= kickoff:
@@ -84,6 +113,7 @@ def audit_prediction_payload(payload: dict[str, Any], *, source: Path | None = N
                         else "feature timestamp is later than the feature cutoff"
                     ),
                     event_id,
+                    controlled=non_decision_fpl,
                 )
             if timestamp is not None and generated is not None and timestamp > generated:
                 _check(checks, f"feature_{name}", "fail", "feature timestamp is later than prediction generation", event_id)
@@ -91,11 +121,16 @@ def audit_prediction_payload(payload: dict[str, Any], *, source: Path | None = N
                 _check(checks, f"feature_{name}", "fail", "feature timestamp is at or after kickoff", event_id)
     failures = sum(row["status"] == "fail" for row in checks)
     warnings = sum(row["status"] == "warn" for row in checks)
+    controlled_warnings = sum(
+        row["status"] == "warn" and row.get("controlled", False) for row in checks
+    )
     return {
         "source": None if source is None else str(source),
         "ready": failures == 0,
         "failures": failures,
         "warnings": warnings,
+        "controlled_warnings": controlled_warnings,
+        "actionable_warnings": warnings - controlled_warnings,
         "checks": checks,
     }
 
@@ -112,6 +147,7 @@ def audit_prediction_tree(root: Path) -> dict[str, Any]:
         artifacts.append(audit_prediction_payload(payload, source=source))
     failures = invalid_files + sum(item["failures"] for item in artifacts)
     warnings = sum(item["warnings"] for item in artifacts)
+    controlled_warnings = sum(item["controlled_warnings"] for item in artifacts)
     return {
         "schema_version": 1,
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -119,6 +155,8 @@ def audit_prediction_tree(root: Path) -> dict[str, Any]:
         "invalid_files": invalid_files,
         "failures": failures,
         "warnings": warnings,
+        "controlled_warnings": controlled_warnings,
+        "actionable_warnings": warnings - controlled_warnings,
         "ready": failures == 0,
         "results": artifacts,
     }

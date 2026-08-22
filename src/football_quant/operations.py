@@ -94,27 +94,39 @@ def _capture_coverage(root: Path, horizon: str) -> dict[str, Any]:
 
 def _prediction_latency(root: Path, horizon: str) -> dict[str, Any]:
     latencies: list[float] = []
-    missing = 0
+    legacy_missing = 0
+    invalid_missing = 0
     for source in (root / "reports/predictions" / horizon).glob("*.json"):
+        payload: dict[str, Any] | None = None
         try:
             payload = json.loads(source.read_text(encoding="utf-8"))
             generated = pd.Timestamp(payload["generated_at_utc"])
             captured = pd.Timestamp(payload["odds_captured_at_utc"])
             latencies.append((generated - captured).total_seconds())
         except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
-            missing += 1
+            if payload is not None and "audit_manifest" not in payload:
+                legacy_missing += 1
+            else:
+                invalid_missing += 1
     if not latencies:
         return {
             "name": f"prediction_latency_{horizon}",
-            "status": "warn",
-            "detail": f"no measurable artifacts, missing={missing}",
+            "status": "fail" if invalid_missing else "pass",
+            "detail": (
+                "no current measurable artifacts, "
+                f"legacy_missing={legacy_missing}, invalid_missing={invalid_missing}"
+            ),
         }
     maximum = max(latencies)
     invalid = sum(value < 0 or value > 900 for value in latencies)
     return {
         "name": f"prediction_latency_{horizon}",
-        "status": "fail" if invalid else ("warn" if missing else "pass"),
-        "detail": f"measured={len(latencies)}, missing={missing}, max_seconds={maximum:.1f}, invalid={invalid}",
+        "status": "fail" if invalid or invalid_missing else "pass",
+        "detail": (
+            f"measured={len(latencies)}, legacy_missing={legacy_missing}, "
+            f"invalid_missing={invalid_missing}, max_seconds={maximum:.1f}, "
+            f"invalid={invalid}"
+        ),
     }
 
 
@@ -171,7 +183,25 @@ def operations_status(root: Path = Path("."), *, now: datetime | None = None) ->
     current = pd.Timestamp(now or datetime.now(timezone.utc)).tz_convert("UTC")
     checks: list[dict[str, Any]] = []
     health = project_health(root)
-    checks.append({"name": "project_health", "status": "fail" if health["failures"] else "pass", "detail": f"failures={health['failures']}, warnings={health['warnings']}"})
+    health_warning_names = [
+        str(row.get("name"))
+        for row in health.get("checks", [])
+        if row.get("status") == "warn"
+    ]
+    checks.append(
+        {
+            "name": "project_health",
+            "status": (
+                "fail"
+                if health["failures"]
+                else ("warn" if health["warnings"] else "pass")
+            ),
+            "detail": (
+                f"failures={health['failures']}, warnings={health['warnings']}, "
+                f"warning_checks={','.join(health_warning_names) or 'none'}"
+            ),
+        }
+    )
     checks.extend(_snapshot_check(root, horizon, current) for horizon in ("24h", "30m"))
     checks.extend(_capture_coverage(root, horizon) for horizon in ("24h", "30m"))
     checks.extend(_prediction_latency(root, horizon) for horizon in ("24h", "30m"))
@@ -180,7 +210,21 @@ def operations_status(root: Path = Path("."), *, now: datetime | None = None) ->
     checks.append(_log_check(root / "reports/scheduled/daily-planner.log", "daily_planner_log"))
     checks.append(_log_check(root / "reports/scheduled/odds-refresh.log", "weekly_refresh_log"))
     temporal = audit_prediction_tree(root / "reports/predictions")
-    checks.append({"name": "temporal_audit", "status": "fail" if temporal["failures"] else ("warn" if temporal["warnings"] else "pass"), "detail": f"artifacts={temporal['artifacts']}, failures={temporal['failures']}, warnings={temporal['warnings']}"})
+    checks.append(
+        {
+            "name": "temporal_audit",
+            "status": (
+                "fail"
+                if temporal["failures"]
+                else ("warn" if temporal["actionable_warnings"] else "pass")
+            ),
+            "detail": (
+                f"artifacts={temporal['artifacts']}, failures={temporal['failures']}, "
+                f"actionable_warnings={temporal['actionable_warnings']}, "
+                f"controlled_warnings={temporal['controlled_warnings']}"
+            ),
+        }
+    )
     budget_files = list((root / "data/api_football/budget").glob("*.json"))
     checks.append({"name": "api_budget_tracking", "status": "pass" if budget_files else "warn", "detail": f"daily_records={len(budget_files)}"})
     failures = sum(row["status"] == "fail" for row in checks)
