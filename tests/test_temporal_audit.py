@@ -53,3 +53,24 @@ def test_temporal_audit_rejects_feature_after_declared_cutoff():
         and "feature cutoff" in row["detail"]
         for row in report["checks"]
     )
+
+
+def test_temporal_audit_warns_for_late_zero_weight_fpl_context():
+    value = payload()
+    value["predictions"][0]["prematch_context"] = {
+        "availability_adjustment_applied": False
+    }
+    value["predictions"][0]["temporal_integrity"]["feature_timestamps"] = {
+        "fpl_captured_at_utc": "2026-08-20T18:00:01Z"
+    }
+
+    report = audit_prediction_payload(value)
+
+    assert report["ready"] is True
+    assert report["failures"] == 0
+    assert any(
+        row["name"] == "feature_fpl_captured_at_utc"
+        and row["status"] == "warn"
+        and "weight was zero" in row["detail"]
+        for row in report["checks"]
+    )

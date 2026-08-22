@@ -9,6 +9,8 @@ def test_scheduled_capture_uses_virtual_bankroll() -> None:
 
     assert "[double]$Bankroll = 10000" in script
     assert "--bankroll $Bankroll" in script
+    assert "health_exit=$healthExit" in script
+    assert "$healthExit -eq 0" in script
 
 
 def test_weekly_refresh_uses_native_exit_codes() -> None:
@@ -47,3 +49,11 @@ def test_daily_planner_uses_native_exit_codes() -> None:
     assert "$snapshotExit = $snapshotResult.ExitCode" in script
     assert "$installExit = $installResult.ExitCode" in script
     assert "$monitorExit = $monitorResult.ExitCode" in script
+    assert "football-data-fixtures" in script
+    assert "$matchesExit = $matchesResult.ExitCode" in script
+    assert "$fixturesExit = $fixturesResult.ExitCode" in script
+    assert "sync-official-results" in script
+    assert "$syncExit = $syncResult.ExitCode" in script
+    assert "$eloExit = $eloResult.ExitCode" in script
+    assert "$eloReady = $eloExit -eq 0 -or $eloCachedFresh" in script
+    assert "elo_cached=" in script

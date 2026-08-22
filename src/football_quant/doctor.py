@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,23 @@ def _result(name: str, status: str, detail: str) -> dict[str, str]:
     return {"name": name, "status": status, "detail": detail}
 
 
-def project_health(root: Path = Path(".")) -> dict[str, Any]:
+def _utc(value: Any) -> pd.Timestamp | None:
+    try:
+        timestamp = pd.Timestamp(value)
+    except (TypeError, ValueError):
+        return None
+    if pd.isna(timestamp):
+        return None
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.tz_localize("UTC")
+    return timestamp.tz_convert("UTC")
+
+
+def project_health(
+    root: Path = Path("."), *, now: datetime | None = None
+) -> dict[str, Any]:
+    current = _utc(now or datetime.now(timezone.utc))
+    assert current is not None
     checks: list[dict[str, str]] = []
     checks.append(
         _result(
@@ -55,6 +72,32 @@ def project_health(root: Path = Path(".")) -> dict[str, Any]:
         frames[name] = frame
         checks.append(_result(name, "pass", f"rows={len(frame)}"))
 
+    data_max: dict[str, pd.Timestamp] = {}
+    for name, column in (("matches", "date"), ("xg", "date")):
+        frame = frames.get(name)
+        if frame is None or column not in frame:
+            checks.append(_result(f"{name}_freshness", "fail", f"missing {column} column"))
+            continue
+        latest = _utc(pd.to_datetime(frame[column], errors="coerce", utc=True).max())
+        if latest is None:
+            checks.append(_result(f"{name}_freshness", "fail", "no valid timestamps"))
+            continue
+        data_max[name] = latest
+    if "matches" in data_max and "xg" in data_max:
+        lag = data_max["matches"] - data_max["xg"]
+        match_dates = pd.to_datetime(
+            frames["matches"]["date"], errors="coerce", utc=True
+        )
+        missing_matches = int((match_dates > data_max["xg"]).sum())
+        xg_status = "pass" if missing_matches == 0 else ("warn" if missing_matches <= 20 else "fail")
+        checks.append(
+            _result(
+                "xg_freshness",
+                xg_status,
+                f"latest={data_max['xg'].isoformat()}, lag_vs_matches_days={max(0.0, lag.total_seconds() / 86400):.1f}, matches_without_xg={missing_matches}",
+            )
+        )
+
     elo_snapshots = sorted((root / "data/clubelo").glob("????-??-??.csv"))
     checks.append(
         _result(
@@ -63,6 +106,20 @@ def project_health(root: Path = Path(".")) -> dict[str, Any]:
             elo_snapshots[-1].name if elo_snapshots else "no dated snapshot",
         )
     )
+    if elo_snapshots:
+        elo_date = _utc(elo_snapshots[-1].stem)
+        age_days = None if elo_date is None else max(0.0, (current - elo_date).total_seconds() / 86400)
+        checks.append(
+            _result(
+                "elo_snapshot_freshness",
+                (
+                    "fail"
+                    if age_days is None or age_days > 14
+                    else ("warn" if age_days > 3 else "pass")
+                ),
+                "invalid snapshot date" if age_days is None else f"age_days={age_days:.1f}",
+            )
+        )
     if "matches" in frames:
         matches = frames["matches"]
         market_columns = ["market_home_odds", "market_draw_odds", "market_away_odds"]
@@ -104,6 +161,31 @@ def project_health(root: Path = Path(".")) -> dict[str, Any]:
                 fixture_teams.add(str((fixture.get("homeTeam") or {}).get("name") or ""))
                 fixture_teams.add(str((fixture.get("awayTeam") or {}).get("name") or ""))
             checks.append(_result("fixtures", "pass", f"fixtures={len(fixtures)}"))
+            captured = _utc(payload.get("captured_at_utc"))
+            age_hours = None if captured is None else max(0.0, (current - captured).total_seconds() / 3600)
+            checks.append(
+                _result(
+                    "fixtures_freshness",
+                    "pass" if age_hours is not None and age_hours <= 48 else "fail",
+                    "missing captured_at_utc" if age_hours is None else f"age_hours={age_hours:.1f}",
+                )
+            )
+            past_kickoffs = [
+                value
+                for fixture in fixtures
+                if (value := _utc(fixture.get("utcDate"))) is not None
+                and value <= current - timedelta(hours=6)
+            ]
+            if past_kickoffs and "matches" in data_max:
+                latest_due = max(past_kickoffs)
+                result_is_current = data_max["matches"].date() >= latest_due.date()
+                checks.append(
+                    _result(
+                        "matches_freshness",
+                        "pass" if result_is_current else "fail",
+                        f"latest_result={data_max['matches'].date()}, latest_due_fixture={latest_due.date()}",
+                    )
+                )
         except (OSError, json.JSONDecodeError, AttributeError):
             checks.append(_result("fixtures", "fail", "invalid fixture snapshot"))
     else:

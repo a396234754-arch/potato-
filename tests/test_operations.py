@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pandas as pd
+
 import football_quant.operations as operations
 
 
@@ -28,3 +30,43 @@ def test_capture_coverage_requires_prediction_for_each_eligible_event(tmp_path):
     assert check["status"] == "fail"
     (predictions / "one.json").write_text('{"predictions":[{"market_snapshot":{"event_id":"one"}}]}', encoding="utf-8")
     assert operations._capture_coverage(tmp_path, "24h")["status"] == "pass"
+
+
+def test_prediction_latency_rejects_slow_artifact(tmp_path):
+    predictions = tmp_path / "reports" / "predictions" / "24h"
+    predictions.mkdir(parents=True)
+    (predictions / "one.json").write_text(
+        '{"generated_at_utc":"2026-08-20T18:20:00Z",'
+        '"odds_captured_at_utc":"2026-08-20T18:00:00Z"}',
+        encoding="utf-8",
+    )
+
+    check = operations._prediction_latency(tmp_path, "24h")
+
+    assert check["status"] == "fail"
+    assert "invalid=1" in check["detail"]
+
+
+def test_settlement_backlog_detects_unmatched_finished_prediction(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "epl_matches.csv").write_text(
+        "date,home_team,away_team,goals_home,goals_away\n"
+        "2026-08-19,Other,Teams,1,0\n",
+        encoding="utf-8",
+    )
+    predictions = tmp_path / "reports" / "predictions" / "24h"
+    predictions.mkdir(parents=True)
+    (predictions / "one.json").write_text(
+        '{"predictions":[{"market_snapshot":{"event_id":"one",'
+        '"commence_time":"2026-08-20T19:00:00Z",'
+        '"provider_home_team":"Arsenal","provider_away_team":"Chelsea"}}]}',
+        encoding="utf-8",
+    )
+
+    check = operations._settlement_backlog(
+        tmp_path, pd.Timestamp("2026-08-21T12:00:00Z")
+    )
+
+    assert check["status"] == "fail"
+    assert check["missing_event_ids"] == ["one"]

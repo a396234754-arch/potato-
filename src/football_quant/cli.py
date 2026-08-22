@@ -41,6 +41,17 @@ def _parser() -> argparse.ArgumentParser:
     enrich_market.add_argument("--data", type=Path, default=Path("data/epl_matches.csv"))
     enrich_market.add_argument("--cache-dir", type=Path, default=Path("data/cache"))
 
+    sync_results = subparsers.add_parser(
+        "sync-official-results",
+        help="merge finished football-data.org fixtures into local match history",
+    )
+    sync_results.add_argument("--data", type=Path, default=Path("data/epl_matches.csv"))
+    sync_results.add_argument(
+        "--fixtures",
+        type=Path,
+        default=Path("data/football_data_org/fixtures.json"),
+    )
+
     fetch_xg = subparsers.add_parser(
         "fetch-xg", help="download completed Premier League Understat xG"
     )
@@ -691,6 +702,32 @@ def main() -> None:
         print(
             json.dumps(
                 {"matches": len(matches), "market_odds_matches": covered, "output": str(args.data)},
+                ensure_ascii=False,
+            )
+        )
+        return
+
+    if args.command == "sync-official-results":
+        from .data import load_matches, merge_completed_fixture_results, save_matches
+
+        try:
+            payload = json.loads(args.fixtures.read_text(encoding="utf-8"))
+            fixtures = payload["fixtures"]
+        except (OSError, json.JSONDecodeError, KeyError, TypeError) as error:
+            raise ValueError(f"invalid fixture snapshot: {args.fixtures}") from error
+        if not isinstance(fixtures, list):
+            raise ValueError("fixture snapshot fixtures must be a list")
+        before = load_matches(args.data)
+        matches = merge_completed_fixture_results(before, fixtures)
+        save_matches(matches, args.data)
+        print(
+            json.dumps(
+                {
+                    "matches_before": len(before),
+                    "matches_after": len(matches),
+                    "added": len(matches) - len(before),
+                    "output": str(args.data),
+                },
                 ensure_ascii=False,
             )
         )

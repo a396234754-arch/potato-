@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
 from .doctor import project_health
+from .team_names import team_key
 from .temporal_audit import audit_prediction_tree
 
 
@@ -91,6 +92,81 @@ def _capture_coverage(root: Path, horizon: str) -> dict[str, Any]:
     }
 
 
+def _prediction_latency(root: Path, horizon: str) -> dict[str, Any]:
+    latencies: list[float] = []
+    missing = 0
+    for source in (root / "reports/predictions" / horizon).glob("*.json"):
+        try:
+            payload = json.loads(source.read_text(encoding="utf-8"))
+            generated = pd.Timestamp(payload["generated_at_utc"])
+            captured = pd.Timestamp(payload["odds_captured_at_utc"])
+            latencies.append((generated - captured).total_seconds())
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+            missing += 1
+    if not latencies:
+        return {
+            "name": f"prediction_latency_{horizon}",
+            "status": "warn",
+            "detail": f"no measurable artifacts, missing={missing}",
+        }
+    maximum = max(latencies)
+    invalid = sum(value < 0 or value > 900 for value in latencies)
+    return {
+        "name": f"prediction_latency_{horizon}",
+        "status": "fail" if invalid else ("warn" if missing else "pass"),
+        "detail": f"measured={len(latencies)}, missing={missing}, max_seconds={maximum:.1f}, invalid={invalid}",
+    }
+
+
+def _settlement_backlog(root: Path, now: pd.Timestamp) -> dict[str, Any]:
+    matches_source = root / "data/epl_matches.csv"
+    if not matches_source.is_file():
+        return {"name": "settlement_backlog", "status": "warn", "detail": "match data unavailable"}
+    try:
+        matches = pd.read_csv(matches_source)
+        match_dates = pd.to_datetime(matches["date"], errors="coerce", utc=True).dt.date
+        settled = {
+            (date, team_key(home), team_key(away))
+            for date, home, away in zip(
+                match_dates, matches["home_team"], matches["away_team"]
+            )
+            if pd.notna(date)
+        }
+    except (OSError, KeyError, pd.errors.ParserError):
+        return {"name": "settlement_backlog", "status": "warn", "detail": "match data unreadable"}
+    due: dict[str, tuple[object, str, str]] = {}
+    cutoff = now - timedelta(hours=12)
+    for source in (root / "reports/predictions").glob("*/*.json"):
+        try:
+            payload = json.loads(source.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        for row in payload.get("predictions") or []:
+            market = row.get("market_snapshot") or {}
+            try:
+                kickoff = pd.Timestamp(market["commence_time"])
+                if kickoff.tzinfo is None:
+                    kickoff = kickoff.tz_localize("UTC")
+                kickoff = kickoff.tz_convert("UTC")
+            except (KeyError, TypeError, ValueError):
+                continue
+            if kickoff > cutoff:
+                continue
+            event_id = str(market.get("event_id") or source)
+            due[event_id] = (
+                kickoff.date(),
+                team_key(market.get("provider_home_team") or row.get("home_team", "")),
+                team_key(market.get("provider_away_team") or row.get("away_team", "")),
+            )
+    missing = sorted(event_id for event_id, fixture in due.items() if fixture not in settled)
+    return {
+        "name": "settlement_backlog",
+        "status": "fail" if missing else "pass",
+        "detail": f"due_events={len(due)}, unsettled={len(missing)}",
+        "missing_event_ids": missing[:20],
+    }
+
+
 def operations_status(root: Path = Path("."), *, now: datetime | None = None) -> dict[str, Any]:
     current = pd.Timestamp(now or datetime.now(timezone.utc)).tz_convert("UTC")
     checks: list[dict[str, Any]] = []
@@ -98,7 +174,10 @@ def operations_status(root: Path = Path("."), *, now: datetime | None = None) ->
     checks.append({"name": "project_health", "status": "fail" if health["failures"] else "pass", "detail": f"failures={health['failures']}, warnings={health['warnings']}"})
     checks.extend(_snapshot_check(root, horizon, current) for horizon in ("24h", "30m"))
     checks.extend(_capture_coverage(root, horizon) for horizon in ("24h", "30m"))
+    checks.extend(_prediction_latency(root, horizon) for horizon in ("24h", "30m"))
+    checks.append(_settlement_backlog(root, current))
     checks.append(_log_check(root / "reports/scheduled/odds-captures.log", "capture_log"))
+    checks.append(_log_check(root / "reports/scheduled/daily-planner.log", "daily_planner_log"))
     checks.append(_log_check(root / "reports/scheduled/odds-refresh.log", "weekly_refresh_log"))
     temporal = audit_prediction_tree(root / "reports/predictions")
     checks.append({"name": "temporal_audit", "status": "fail" if temporal["failures"] else ("warn" if temporal["warnings"] else "pass"), "detail": f"artifacts={temporal['artifacts']}, failures={temporal['failures']}, warnings={temporal['warnings']}"})

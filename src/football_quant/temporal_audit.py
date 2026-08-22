@@ -63,17 +63,26 @@ def audit_prediction_payload(payload: dict[str, Any], *, source: Path | None = N
         if feature_as_of is not None and feature_as_of >= kickoff:
             _check(checks, "feature_cutoff", "fail", "feature cutoff is at or after kickoff", event_id)
         temporal = row.get("temporal_integrity") or {}
+        prematch = row.get("prematch_context") or {}
         training_max = _time(temporal.get("training_data_max_utc"))
         if training_max is not None and feature_as_of is not None and training_max >= feature_as_of:
             _check(checks, "target_leakage", "fail", "training data reaches or exceeds feature cutoff", event_id)
         for name, value in (temporal.get("feature_timestamps") or {}).items():
             timestamp = _time(value)
             if timestamp is not None and feature_as_of is not None and timestamp > feature_as_of:
+                non_decision_fpl = (
+                    name == "fpl_captured_at_utc"
+                    and prematch.get("availability_adjustment_applied") is False
+                )
                 _check(
                     checks,
                     f"feature_{name}",
-                    "fail",
-                    "feature timestamp is later than the feature cutoff",
+                    "warn" if non_decision_fpl else "fail",
+                    (
+                        "feature timestamp is later than the feature cutoff but its calibrated weight was zero"
+                        if non_decision_fpl
+                        else "feature timestamp is later than the feature cutoff"
+                    ),
                     event_id,
                 )
             if timestamp is not None and generated is not None and timestamp > generated:

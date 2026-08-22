@@ -56,10 +56,13 @@ try {
             }
         }
         $today = [DateTime]::UtcNow.Date
+        $start = $today.AddDays(-14)
         $end = $today.AddDays(60)
         & $python -m football_quant football-data-fixtures `
-            --start $today.ToString('yyyy-MM-dd') --end $end.ToString('yyyy-MM-dd') --leagues epl
+            --start $start.ToString('yyyy-MM-dd') --end $end.ToString('yyyy-MM-dd') --leagues epl
         if ($LASTEXITCODE -ne 0) { throw 'Fixture refresh failed.' }
+        & $python -m football_quant sync-official-results
+        if ($LASTEXITCODE -ne 0) { throw 'Official result synchronization failed.' }
         & $python -m football_quant odds-snapshot --horizon 24h --leagues epl --regions eu
         if ($LASTEXITCODE -ne 0) { throw 'Odds discovery failed.' }
         & $python -m football_quant fetch-elo --date $today.ToString('yyyy-MM-dd')

@@ -6,6 +6,7 @@ from football_quant.data import (
     enrich_matches_with_market_odds,
     load_cached_market_odds,
     load_matches,
+    merge_completed_fixture_results,
     save_matches,
 )
 
@@ -85,3 +86,41 @@ def test_save_matches_writes_atomically_and_round_trips(tmp_path):
     assert not list(tmp_path.glob("*.tmp"))
     loaded = load_matches(destination)
     assert loaded.iloc[0]["goals_home"] == 2
+
+
+def test_merge_completed_fixture_results_ignores_unfinished_and_deduplicates():
+    matches = pd.DataFrame(
+        [{
+            "date": "2026-05-24T15:00:00Z",
+            "home_team": "Arsenal",
+            "away_team": "Chelsea",
+            "goals_home": 1,
+            "goals_away": 0,
+        }]
+    )
+    fixtures = [
+        {
+            "utcDate": "2026-08-21T19:00:00Z",
+            "status": "FINISHED",
+            "homeTeam": {"name": "Arsenal FC"},
+            "awayTeam": {"name": "Coventry City FC"},
+            "score": {"fullTime": {"home": 3, "away": 0}},
+        },
+        {
+            "utcDate": "2026-08-22T16:30:00Z",
+            "status": "IN_PLAY",
+            "homeTeam": {"name": "Brentford FC"},
+            "awayTeam": {"name": "Tottenham Hotspur FC"},
+            "score": {"fullTime": {"home": 3, "away": 0}},
+        },
+    ]
+
+    merged = merge_completed_fixture_results(matches, fixtures)
+    repeated = merge_completed_fixture_results(merged, fixtures)
+
+    assert len(merged) == 2
+    assert len(repeated) == 2
+    added = merged.iloc[-1]
+    assert added["home_team"] == "Arsenal"
+    assert added["away_team"] == "Coventry City FC"
+    assert added["goals_home"] == 3

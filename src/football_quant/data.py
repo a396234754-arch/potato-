@@ -12,7 +12,7 @@ os.environ.setdefault("SOCCERDATA_DIR", str((Path.cwd() / "data" / "soccerdata")
 
 import soccerdata as sd
 
-from .team_names import team_key
+from .team_names import resolve_team_name, team_key
 
 
 LEAGUE = "ENG-Premier League"
@@ -88,6 +88,58 @@ def enrich_matches_with_market_odds(
         else:
             enriched[column] = existing
     return enriched.drop(columns=["_date", "_home", "_away"])
+
+
+def merge_completed_fixture_results(
+    matches: pd.DataFrame, fixtures: Iterable[dict[str, object]]
+) -> pd.DataFrame:
+    """Merge only finished, scored football-data.org fixtures into match history."""
+    candidates = set(matches["home_team"].astype(str)) | set(matches["away_team"].astype(str))
+    rows: list[dict[str, object]] = []
+    for fixture in fixtures:
+        if fixture.get("status") != "FINISHED":
+            continue
+        home = fixture.get("homeTeam") or {}
+        away = fixture.get("awayTeam") or {}
+        score = fixture.get("score") or {}
+        full_time = score.get("fullTime") if isinstance(score, dict) else None
+        if not isinstance(home, dict) or not isinstance(away, dict) or not isinstance(full_time, dict):
+            continue
+        try:
+            date = pd.Timestamp(fixture["utcDate"])
+            goals_home = int(full_time["home"])
+            goals_away = int(full_time["away"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if date.tzinfo is None:
+            continue
+        provider_home = str(home.get("name") or "")
+        provider_away = str(away.get("name") or "")
+        if not provider_home or not provider_away or goals_home < 0 or goals_away < 0:
+            continue
+        rows.append(
+            {
+                "date": date.tz_convert("UTC"),
+                "home_team": resolve_team_name(provider_home, candidates),
+                "away_team": resolve_team_name(provider_away, candidates),
+                "goals_home": goals_home,
+                "goals_away": goals_away,
+            }
+        )
+    if not rows:
+        return matches.copy()
+    combined = pd.concat([matches, pd.DataFrame(rows)], ignore_index=True, sort=False)
+    combined["date"] = pd.to_datetime(combined["date"], errors="coerce", utc=True)
+    combined["_date"] = combined["date"].dt.date
+    combined["_home"] = combined["home_team"].map(team_key)
+    combined["_away"] = combined["away_team"].map(team_key)
+    combined = (
+        combined.sort_values("date")
+        .drop_duplicates(subset=["_date", "_home", "_away"], keep="last")
+        .drop(columns=["_date", "_home", "_away"])
+        .reset_index(drop=True)
+    )
+    return combined
 
 
 def fetch_matches(seasons: Iterable[int | str], cache_dir: Path) -> pd.DataFrame:
