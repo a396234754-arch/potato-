@@ -11,6 +11,9 @@ def test_scheduled_capture_uses_virtual_bankroll() -> None:
     assert "--bankroll $Bankroll" in script
     assert "health_exit=$healthExit" in script
     assert "$healthExit -eq 0" in script
+    assert "replay-prediction $predictionPayload.output" in script
+    assert "replay_exit=$replayExit" in script
+    assert "Prediction artifact contains no eligible fixtures" in script
 
 
 def test_weekly_refresh_uses_native_exit_codes() -> None:

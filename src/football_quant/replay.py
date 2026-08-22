@@ -38,20 +38,30 @@ def replay_prediction(source: Path, *, tolerance: float = 1e-12) -> dict[str, An
     fpl_record = records.get("fpl") or {}
     calibration_record = records.get("calibration") or {}
     model_config = payload.get("model_config") or {}
-    replayed = predict_odds_snapshot(
-        _source(records["odds"]),
-        load_matches(_source(records["matches"])),
-        _source(records["xg"]),
-        _source(records["elo_history"]),
-        _source(records["elo_snapshot"]),
-        matches_source=_source(records["matches"]),
-        fpl_source=_source(fpl_record) if fpl_record.get("sha256") else None,
-        calibration_source=_source(calibration_record) if calibration_record.get("sha256") else None,
-        bankroll=float(payload.get("bankroll") or 0),
-        xi=float(model_config.get("xi", 0.001)),
-        xg_alpha=float(model_config.get("xg_alpha", 1.0)),
-        elo_weight=float(model_config.get("elo_weight", 0.1)),
-    )
+    try:
+        replayed = predict_odds_snapshot(
+            _source(records["odds"]),
+            load_matches(_source(records["matches"])),
+            _source(records["xg"]),
+            _source(records["elo_history"]),
+            _source(records["elo_snapshot"]),
+            matches_source=_source(records["matches"]),
+            fpl_source=_source(fpl_record) if fpl_record.get("sha256") else None,
+            calibration_source=_source(calibration_record) if calibration_record.get("sha256") else None,
+            bankroll=float(payload.get("bankroll") or 0),
+            xi=float(model_config.get("xi", 0.001)),
+            xg_alpha=float(model_config.get("xg_alpha", 1.0)),
+            elo_weight=float(model_config.get("elo_weight", 0.1)),
+        )
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        return {
+            "source": str(source),
+            "replayable": False,
+            "matched": False,
+            "source_integrity": integrity,
+            "temporal_audit": audit_prediction_payload(payload, source=source),
+            "reason": f"replay rejected: {error}",
+        }
     original = {str((row.get("market_snapshot") or {}).get("event_id")): row for row in payload.get("predictions") or []}
     comparisons = []
     for row in replayed.get("predictions") or []:

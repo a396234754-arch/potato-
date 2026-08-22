@@ -47,3 +47,38 @@ def test_replay_verifies_hashes_and_probability_layers(tmp_path, monkeypatch):
     assert passed["xi"] == 0.002
     assert passed["xg_alpha"] == 0.9
     assert passed["elo_weight"] == 0.2
+
+
+def test_replay_reports_validation_rejection_without_crashing(tmp_path, monkeypatch):
+    files = {}
+    for name in ("odds", "matches", "xg", "elo_history", "elo_snapshot"):
+        path = tmp_path / f"{name}.json"
+        path.write_text("{}", encoding="utf-8")
+        files[name] = source_record(path)
+    source = tmp_path / "prediction.json"
+    source.write_text(
+        json.dumps(
+            {
+                "generated_at_utc": "2026-08-20T18:01:00Z",
+                "audit_manifest": {
+                    "feature_as_of_utc": "2026-08-20T18:00:00Z",
+                    "sources": files,
+                },
+                "predictions": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(replay, "load_matches", lambda _: pd.DataFrame())
+    monkeypatch.setattr(
+        replay,
+        "predict_odds_snapshot",
+        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("late feature")),
+    )
+
+    report = replay.replay_prediction(source)
+
+    assert report["replayable"] is False
+    assert report["matched"] is False
+    assert report["reason"] == "replay rejected: late feature"
+    assert all(report["source_integrity"].values())

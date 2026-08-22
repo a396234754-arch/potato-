@@ -94,16 +94,33 @@ try {
         $predictionOutput = $predictionResult.Output
         $predictionExit = $predictionResult.ExitCode
     }
+    $replayOutput = @()
+    $replayExit = 0
+    if ($predictionExit -eq 0 -and $predictionOutput.Count -gt 0) {
+        $predictionPayload = ($predictionOutput | Out-String) | ConvertFrom-Json
+        if ([int]$predictionPayload.predictions -lt 1) {
+            $replayOutput = @('Prediction artifact contains no eligible fixtures.')
+            $replayExit = 1
+        }
+        else {
+            $replayResult = Invoke-NativeCommand {
+                & $python -m football_quant replay-prediction $predictionPayload.output
+            }
+            $replayOutput = $replayResult.Output
+            $replayExit = $replayResult.ExitCode
+        }
+    }
     $record = @(
-        "[$started] horizon=$Horizon league=$League bankroll=$Bankroll health_exit=$healthExit odds_exit=$oddsExit availability_exit=$availabilityExit prediction_exit=$predictionExit"
+        "[$started] horizon=$Horizon league=$League bankroll=$Bankroll health_exit=$healthExit odds_exit=$oddsExit availability_exit=$availabilityExit prediction_exit=$predictionExit replay_exit=$replayExit"
         ($healthOutput | Out-String).TrimEnd()
         ($oddsOutput | Out-String).TrimEnd()
         ($availabilityOutput | Out-String).TrimEnd()
         ($predictionOutput | Out-String).TrimEnd()
+        ($replayOutput | Out-String).TrimEnd()
     ) -join [Environment]::NewLine
     Add-Content -LiteralPath $logFile -Value $record -Encoding UTF8
     if ($healthExit -ne 0 -or $oddsExit -ne 0 -or $availabilityExit -ne 0 `
-        -or $predictionExit -ne 0) {
+        -or $predictionExit -ne 0 -or $replayExit -ne 0) {
         throw "Scheduled odds capture failed; see $logFile"
     }
 }
