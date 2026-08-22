@@ -37,6 +37,8 @@ def test_task_installer_adds_daily_planner_retries_and_long_weekly_limit() -> No
     assert "-RestartCount 3" in script
     assert "New-TimeSpan -Hours 2" in script
     assert "RunOnlyIfNetworkAvailable" in script
+    assert "Unregister-ScheduledTask" in script
+    assert "expired-task-removed=" in script
 
 
 def test_daily_planner_uses_native_exit_codes() -> None:

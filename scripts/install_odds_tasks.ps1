@@ -36,6 +36,15 @@ finally {
 $groups = $plan.captures | Group-Object {
     "$($_.league)|$($_.horizon)|$($_.capture_at_utc)"
 }
+$expiredTasks = @(
+    Get-ScheduledTask -TaskName 'FootballQuant-Odds-epl-*' `
+        -ErrorAction SilentlyContinue | Where-Object {
+            $triggerStart = [DateTimeOffset]::Parse($_.Triggers[0].StartBoundary).LocalDateTime
+            $taskInfo = Get-ScheduledTaskInfo -TaskName $_.TaskName
+            $triggerStart -lt (Get-Date) -and `
+                [string]::IsNullOrWhiteSpace([string]$taskInfo.NextRunTime)
+        }
+)
 if ($WhatIfPreference) {
     $preview = @()
     foreach ($group in $groups) {
@@ -56,11 +65,18 @@ if ($WhatIfPreference) {
     }
     $preview | Sort-Object LocalTime, TaskName | Format-Table -AutoSize
     Write-Output "capture-task-count=$($preview.Count)"
+    Write-Output "expired-task-count=$($expiredTasks.Count) (preview only)"
     if ($InstallWeeklyRefresh -or $InstallMaintenanceTasks) {
         Write-Output 'daily-planner=06:00 China Standard Time (preview only)'
         Write-Output 'weekly-refresh=Monday 09:00 China Standard Time (preview only)'
     }
     return
+}
+
+foreach ($expired in $expiredTasks) {
+    if ($PSCmdlet.ShouldProcess($expired.TaskName, 'Remove expired one-time capture task')) {
+        Unregister-ScheduledTask -TaskName $expired.TaskName -Confirm:$false
+    }
 }
 
 $principal = New-ScheduledTaskPrincipal `
@@ -146,6 +162,7 @@ if ($InstallWeeklyRefresh -or $InstallMaintenanceTasks) {
 
 $installed | Sort-Object LocalTime, TaskName | Format-Table -AutoSize
 Write-Output "capture-task-count=$($installed.Count)"
+Write-Output "expired-task-removed=$($expiredTasks.Count)"
 if ($InstallWeeklyRefresh -or $InstallMaintenanceTasks) {
     Write-Output 'daily-planner=06:00 China Standard Time'
     Write-Output 'weekly-refresh=Monday 09:00 China Standard Time'
